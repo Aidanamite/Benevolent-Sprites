@@ -43,7 +43,7 @@ namespace ALib
         {
             var escaped = false;
             for (int i = startIndex; i < source.Length; i++)
-                if (source[i] == searchFor)
+                if (!escaped && source[i] == searchFor)
                     return i;
                 else if (escaped || source[i] != escapeChar)
                     escaped = false;

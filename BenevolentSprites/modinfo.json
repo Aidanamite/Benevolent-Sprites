@@ -3,7 +3,7 @@
   "slug": "benevolent-sprites",
   "author": "Aidanamite",
   "description": "Adds some helpful little friends",
-  "version": "1.8.18",
+  "version": "1.9.0",
   "license": "GNU AGPLv3",
   "icon": "icon.png",
   "banner": "banner.jpg",
@@ -17,21 +17,24 @@
       "name": "playSound",
       "text": "Play Deposit Sounds",
       "type": "checkbox",
-      "default": true
+      "default": true,
+      "member": "PlaySounds"
     },
     {
       "name": "leaveItem",
       "text": "Leave Item Mode",
       "type": "combobox",
       "default": "None",
-      "values": [ "None", "Specific", "All" ]
+      "values": [ "None", "Specific", "All" ],
+      "member": "keepItem"
     },
     {
       "name": "lightMode",
       "text": "Light Mode",
       "type": "combobox",
       "default": "No Shadows",
-      "values": [ "Disabled", "No Shadows", "Shadows" ]
+      "values": [ "Disabled", "No Shadows", "Shadows" ],
+      "member": "lightMode"
     },
     {
       "name": "Ranges:",
@@ -42,56 +45,72 @@
       "text": "Base Sprite Range Multiplier",
       "type": "input",
       "default": "0.5",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "spriteRange",
+      "memberFallback": 0.5
     },
     {
       "name": "repelRange",
       "text": "Sprite Repellent Range",
       "type": "input",
       "default": "1.5",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "repelRange",
+      "memberFallback": 1.5
     },
     {
       "name": "gardenRange",
       "text": "Garden Sprite Range Multiplier",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "gardenRange",
+      "memberFallback": 1
     },
     {
       "name": "animalRange",
       "text": "Animal Sprite Range Multiplier",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "animalRange",
+      "memberFallback": 1
     },
     {
       "name": "fireRange",
       "text": "Fire Sprite Range Multiplier (Cooking Stand)",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "fireRange",
+      "memberFallback": 1
     },
     {
       "name": "fire2Range",
       "text": "Fire Sprite Range Multiplier (Cooking Table)",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "fire2Range",
+      "memberFallback": 1
     },
     {
       "name": "cleanerRange",
       "text": "Cleaner Sprite Range Multiplier",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "cleanerRange",
+      "memberFallback": 1
     },
     {
       "name": "mechanicRange",
       "text": "Mechanic Sprite Range Multiplier",
       "type": "input",
       "default": "1",
-      "mode": "DecimalNumber"
+      "mode": "DecimalNumber",
+      "member": "mechanicRange",
+      "memberFallback": 1
     },
     {
       "name": "Exclusive Collection:",
@@ -101,43 +120,50 @@
       "name": "gardenCollect",
       "text": "Garden Sprite",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_garden"
     },
     {
       "name": "animalCollect",
       "text": "Animal Sprite (Animal)",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_animal"
     },
     {
       "name": "animal2Collect",
       "text": "Animal Sprite (Beehive)",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_animal2"
     },
     {
       "name": "animal3Collect",
       "text": "Animal Sprite (Birdnest)",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_animal3"
     },
     {
       "name": "fireCollect",
       "text": "Fire Sprite (Cooking Stand)",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_fire"
     },
     {
       "name": "fire2Collect",
       "text": "Fire Sprite (Cooking Table)",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_fire2"
     },
     {
       "name": "cleanCollect",
       "text": "Cleaner Sprite",
       "type": "checkbox",
-      "default": false
+      "default": false,
+      "member": "ec_clean"
     }
   ]
 }

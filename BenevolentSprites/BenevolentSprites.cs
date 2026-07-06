@@ -25,6 +25,7 @@ using System.Runtime.CompilerServices;
 using SerializationHelper;
 using Unity.Netcode;
 using System.Text;
+using System.Diagnostics;
 
 namespace BenevolentSprites
 {
@@ -37,10 +38,45 @@ namespace BenevolentSprites
                 item = itemLookup[name] = ItemManager.GetItemByName(name);
             return item;
         }
+        public static List<Message_Sprite_Recreate> PendingWorldRestore = new List<Message_Sprite_Recreate>();
+        public static uint[] SaveData // get is called during SaveAndLoad::SaveWorld > SaveAndLoad::CreateRGDGame
+                                      // set is called almost immediately after the load button is clicked, even before the game scene starts loading
+        {
+            get
+            {
+                var l = new List<Message_Sprite_Recreate>();
+                foreach (var sprite in sprites)
+                    if (!sprite.dying)
+                        l.Add(new Message_Sprite_Recreate(sprite, true));
+
+                byte[] bytes;
+                using (var buffer = new FastBufferWriter(256, Unity.Collections.Allocator.Temp, 1024 * 1024))
+                {
+                    ModSerialization.SerializeObject(l.ToArray(), buffer, true);
+                    bytes = buffer.ToArray();
+                }
+                return bytes.RawCopy<byte,uint>(SizeReadWrite.Write);
+            }
+            set
+            {
+                try
+                {
+                    using (var buffer = new FastBufferReader(value.RawCopy<uint, byte>(SizeReadWrite.Read), Unity.Collections.Allocator.Temp))
+                        if (ModSerialization.DeserializeObject(typeof(Message_Sprite_Recreate[]), buffer) is Message_Sprite_Recreate[] deserialized)
+                            PendingWorldRestore = deserialized.ToList();
+                        else
+                            return;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogError(e.GetDetailedString());
+                }
+            }
+        }
         public static BenevolentSprites self = null;
         public static List<HelperSprite> sprites = new List<HelperSprite>();
-        static MethodInfo _getRecipes = typeof(CookingTable).GetMethod("GetRecipeFromIndex",~BindingFlags.Default);
-        public static SO_CookingTable_Recipe GetRecipeFromIndex(int ind) => (SO_CookingTable_Recipe)_getRecipes.Invoke(System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(CookingTable)),new object[] { ind });
+        static CookingTable recipesGetter = (CookingTable)FormatterServices.GetUninitializedObject(typeof(CookingTable));
+        public static SO_CookingTable_Recipe GetRecipeFromIndex(int ind) => recipesGetter.GetRecipeFromIndex(ind); // No idea why this method is non-static, this just allows calling it from a static context
         static GameObject firePrefab;
         static Transform prefabHolder;
         public static LanguageSourceData language;
@@ -99,7 +135,7 @@ namespace BenevolentSprites
         static float mechanicRange;
         public static float MechanicRange => ExtraSettingsAPI_Loaded ? mechanicRange : 1;
         static float repelRange;
-        public static float RepelRange => ExtraSettingsAPI_Loaded ? repelRange : 2.25f;
+        public static float RepelRange => ExtraSettingsAPI_Loaded ? repelRange * repelRange : 2.25f;
         static int lightMode;
         public static int LightMode => ExtraSettingsAPI_Loaded ? lightMode : 2;
         public static bool PlaySounds = true;
@@ -207,7 +243,7 @@ namespace BenevolentSprites
             repellentItem.settings_recipe.SetRecipe(new CostMultiple[]
                 {
                 new CostMultiple(new Item_Base[] { LookupItem("Scrap") }, 2 ),
-                new CostMultiple(new Item_Base[] { LookupItem("Glass") },1)
+                new CostMultiple(new Item_Base[] { LookupItem("Glass") }, 1)
                 }, 2);
             repellentItem.settings_recipe.LearnedViaBlueprint = true;
             prefabHolder = new GameObject("prefabHolder").transform;
@@ -215,11 +251,11 @@ namespace BenevolentSprites
             DontDestroyOnLoad(prefabHolder.gameObject);
             createdObjects.Add(prefabHolder.gameObject);
 
-            var prefabs = Traverse.Create(repellentItem.settings_buildable).Field<Block[]>("blockPrefabs");
-            var newPrefabs = new Block[prefabs.Value.Length];
-            for (int i = 0; i < prefabs.Value.Length; i++)
+            var prefabs = repellentItem.settings_buildable.blockPrefabs;
+            var newPrefabs = new Block[prefabs.Length];
+            for (int i = 0; i < prefabs.Length; i++)
             {
-                newPrefabs[i] = Instantiate(prefabs.Value[i], prefabHolder, false);
+                newPrefabs[i] = Instantiate(prefabs[i], prefabHolder, false);
                 newPrefabs[i].gameObject.AddComponent<SpriteRepellent>();
                 DestroyImmediate(newPrefabs[i].GetComponent<LightSingularityExternal>());
                 if (!RAPI.IsDedicatedServer())
@@ -244,9 +280,9 @@ namespace BenevolentSprites
                     }
                 newPrefabs[i].name = repellentItem.UniqueName;
             }
-            prefabs.Value = newPrefabs;
-            Traverse.Create(repellentItem.settings_Inventory).Field("stackSize").SetValue(10);
-            Traverse.Create(repellentItem.settings_recipe).Field("subCategory").SetValue(null);
+            repellentItem.settings_buildable.blockPrefabs = newPrefabs;
+            repellentItem.settings_Inventory.stackSize = 10;
+            repellentItem.settings_recipe.subCategory = null;
             if (!RAPI.IsDedicatedServer())
             {
                 repellentItem.settings_Inventory.Sprite = originalItem.settings_Inventory.Sprite.GetReadable();
@@ -254,10 +290,10 @@ namespace BenevolentSprites
             }
             foreach (var type in Resources.FindObjectsOfTypeAll<SO_BlockQuadType>())
                 if (type.AcceptsBlock(originalItem))
-                    Traverse.Create(type).Field("acceptableBlockTypes").GetValue<List<Item_Base>>().Add(repellentItem); 
+                    type.acceptableBlockTypes.Add(repellentItem); 
             foreach (var type in Resources.FindObjectsOfTypeAll<SO_BlockCollisionMask>())
                 if (type.IgnoresBlock(originalItem))
-                    Traverse.Create(type).Field("blockTypesToIgnore").GetValue<List<Item_Base>>().Add(repellentItem);
+                    type.blockTypesToIgnore.Add(repellentItem);
 
             var baseTex = new Texture2D(0,0);
             if (!RAPI.IsDedicatedServer())
@@ -292,9 +328,9 @@ namespace BenevolentSprites
             var newItem = originalItem.Clone(8765, "Garden_Sprite");
             newItem.settings_Inventory.LocalizationTerm = "Item/" + newItem.UniqueName;
             lang.Add(newItem.settings_Inventory.LocalizationTerm, new TermData() { Languages = new[] { "Garden Sprite@A little glowing friend.\nIt seems to take interest in nearby plants." } });
-            Traverse.Create(newItem.settings_Inventory).Field("stackSize").SetValue(1);
+            newItem.settings_Inventory.stackSize = 1;
             newItem.settings_Inventory.Sprite = spriteTexture(new Color(0.2f, 1, 0));
-            Traverse.Create(newItem.settings_recipe).Field("blueprintItem").SetValue(repellentItem);
+            newItem.settings_recipe.blueprintItem = repellentItem;
             spriteItems = new Dictionary<string, Item_Base>();
             spriteTypes = new Dictionary<string, ConstructorInfo>();
             spriteItems.Add(newItem.UniqueName, newItem);
@@ -356,8 +392,6 @@ namespace BenevolentSprites
                         item.spawnChance = (item.weight / total * 100) + "%";
                 }
 
-            BlockCreator.RemoveBlockCallStack += RemoveBlock;
-
             harmony = new Harmony("com.aidanamite.BenevolentSprites");
             harmony.PatchAll();
 
@@ -368,7 +402,6 @@ namespace BenevolentSprites
         public void OnModUnload()
         {
             harmony?.UnpatchAll(harmony.Id);
-            BlockCreator.RemoveBlockCallStack -= RemoveBlock;
             if (language != null)
                 LocalizationManager.Sources.Remove(language);
             foreach (var rand in Resources.FindObjectsOfTypeAll<SO_RandomDropper>())
@@ -384,9 +417,9 @@ namespace BenevolentSprites
             if (repellentItem)
             {
                 foreach (var type in Resources.FindObjectsOfTypeAll<SO_BlockQuadType>())
-                    Traverse.Create(type).Field("acceptableBlockTypes").GetValue<List<Item_Base>>()?.RemoveAll(x => !x || repellentItem.UniqueIndex == x.UniqueIndex);
+                    type.acceptableBlockTypes?.RemoveAll(x => !x || repellentItem.UniqueIndex == x.UniqueIndex);
                 foreach (var type in Resources.FindObjectsOfTypeAll<SO_BlockCollisionMask>())
-                    Traverse.Create(type).Field("blockTypesToIgnore").GetValue<List<Item_Base>>()?.RemoveAll(x => !x || repellentItem.UniqueIndex == x.UniqueIndex);
+                    type.blockTypesToIgnore?.RemoveAll(x => !x || repellentItem.UniqueIndex == x.UniqueIndex);
             }
             foreach (var o in createdObjects)
                 if (o)
@@ -397,27 +430,6 @@ namespace BenevolentSprites
                 }
             createdObjects.Clear();
             Log("Mod has been unloaded!");
-        }
-
-        static void RemoveBlock(List<Block> blocks, Network_Player player)
-        {
-            foreach (var block in blocks)
-            {
-                if (!block) continue;
-                if (block is Block_Foundation_ItemNet)
-                    itemnets.Remove((Block_Foundation_ItemNet)block);
-                if (block.GetComponent<BeeHive>())
-                    beehives.Remove(block.GetComponent<BeeHive>());
-                if (block.GetComponent<CookingTable_Recipe_UI>())
-                    recipes.Remove(block.GetComponent<CookingTable_Recipe_UI>());
-                if (block.GetComponent<CookingTable>())
-                    tables.Remove(block.GetComponent<CookingTable>());
-                if (block.GetComponent<Block_CookingStand>())
-                    stands.Remove(block.GetComponent<Block_CookingStand>());
-                tanks.RemoveAll((x) => !x.Receiver || !x.Tank || x.Receiver.gameObject == block.gameObject || x.Tank.transform.IsChildOf(block.transform));
-                if (dredger_basket != null && block.networkedBehaviour)
-                    dredgers.Remove(block.networkedBehaviour);
-            }
         }
 
         public static HelperSprite CreateSprite(Storage_Small box, Slot item, uint SpriteIndex = 0)
@@ -434,19 +446,6 @@ namespace BenevolentSprites
             if (Raft_Network.IsHost)
                 new Message_Sprite_Create(newFire).Broadcast();
             return newFire;
-        }
-        public static HelperSprite CreateSprite(string data)
-        {
-            //Debug.Log("Restoring sprite from serial");
-            var message = Message_Sprite.Deserialize(data);
-            if (message is Message_Sprite_Recreate msg)
-            {
-                msg.Use(default);
-                return msg.Sprite;
-            }
-            if (message != null)
-                Debug.LogError($"Sprite data returned a {message.GetType().FullName} instead of a {typeof(Message_Sprite_Recreate).FullName}");
-            return null;
         }
 
         public void Update()
@@ -467,7 +466,7 @@ namespace BenevolentSprites
                     }
                     catch (Exception e)
                     {
-                        Debug.LogError(e);
+                        Debug.LogError(e.GetDetailedString());
                     }
             if (MissingIndecies.Count > 0)
             {
@@ -498,7 +497,7 @@ namespace BenevolentSprites
             }
             catch (Exception e)
             {
-                Debug.LogError(e);
+                Debug.LogError(e.GetDetailedString());
             }
         }
 
@@ -512,57 +511,92 @@ namespace BenevolentSprites
         }
         public override void WorldEvent_WorldLoaded()
         {
-            modlistEntry.jsonmodinfo.isModPermanent = true;
-            ModManagerPage.RefreshModState(modlistEntry);
             if (Raft_Network.IsHost)
             {
                 gameLoaded = true;
                 foreach (var box in StorageManager.allStorages)
                 {
-                    var placed = new HashSet<Slot>();
-                    foreach (var slot in box.GetInventoryReference().allSlots)
-                        if (slot.HasSprite() && placed.Add(slot))
+                    var duplicateSafety = new HashSet<Slot>();
+                    var allSlots = box.GetInventoryReference().allSlots;
+                    for (int i = 0; i < allSlots.Count; i++)
+                    {
+                        var slot = allSlots[i];
+                        if (slot.HasSprite() && duplicateSafety.Add(slot))
                             try
                             {
-                                //Debug.Log("Sprite has " + slot.itemInstance.exclusiveString);
-                                if (slot.itemInstance.TryGetValue(dataKey, out var data))
-                                    try {
-                                        CreateSprite(data);
-                                    } catch (Exception err)
+                                var pending = PendingWorldRestore.FirstOrDefault(x => x.BoxIndex == box.ObjectIndex && x.SlotIndex == i);
+                                if (slot.itemInstance.TryGetValue(dataKey, out var data)) // Legacy save data handling and deserializer so the non-broken data from older saves will be kept. Moved away from Encoding.Unicode and saving data to a string because encoding and the game's string serialization was corrupting the stored data
+                                {
+                                    if (pending == null)
                                     {
-                                        Debug.LogError($"Failed to create sprite in slot {box.GetInventoryReference().allSlots.IndexOf(slot)} of {box.name} ({box.ObjectIndex})\n{err}\nExtracted Sprite Data: {Encoding.Unicode.GetBytes(data).Join(x => x.ToString("X02"), "")}\nRaw Item Data: {Encoding.Unicode.GetBytes(slot.itemInstance.exclusiveString).Join(x => x.ToString("X02"), "")}");
-                                        CreateSprite(box, slot);
+                                        try
+                                        {
+                                            using (var buffer = new FastBufferReader(Encoding.Unicode.GetBytes(data), Unity.Collections.Allocator.Temp))
+                                                if (ModSerialization.DeserializeObject(typeof(Message_Sprite), buffer) is Message_Sprite_Recreate msg)
+                                                    pending = msg;
+                                        }
+                                        catch { }
+                                        if (pending == null)
+                                            Debug.LogError($"Failed to create sprite from legacy save data in slot {i} of {box.name} ({box.ObjectIndex})");
                                     }
-                                else
-                                    CreateSprite(box, slot);
+                                    slot.itemInstance.RemoveValue(dataKey);
+                                }
+                                try
+                                {
+                                    if (pending != null)
+                                    {
+                                        pending.Use(default);
+                                        continue;
+                                    }
+                                }
+                                catch (Exception err)
+                                {
+                                    Debug.LogError($"An error occured restoring sprite in slot {i} of {box.name} ({box.ObjectIndex})\n{err.GetDetailedString()}");
+                                }
+                                CreateSprite(box, slot);
                             }
                             catch (Exception err)
                             {
-                                Debug.LogError($"Failed to create sprite in slot {box.GetInventoryReference().allSlots.IndexOf(slot)} of {box.name} ({box.ObjectIndex})\n{err}");
+                                Debug.LogError($"An error occured creating sprite in slot {i} of {box.name} ({box.ObjectIndex})\n{err.GetDetailedString()}");
                             }
+                    }
                 }
             }
+            PendingWorldRestore.Clear();
         }
 
-        [ConsoleCommand(name: "clearSpriteData", docs: "Clears any cache data left on sprites in the world")]
+        [ConsoleCommand(name: "clearLegacySpriteData", docs: "Clears any legacy cache data left on sprites in the world")]
         public static string MyCommand(string[] args)
         {
-            if (SceneManager.GetActiveScene().name != Raft_Network.GameSceneName)
+            if (!RAPI.IsCurrentSceneGame())
                 return "Can only be used in world";
             foreach (var s in RAPI.GetLocalPlayer().Inventory.allSlots)
                 if (s.HasSprite())
-                    s.itemInstance.RemoveValue(dataKey);
+                    try
+                    {
+                        s.itemInstance.RemoveValue(dataKey);
+                    } catch
+                    {
+                        s.itemInstance.exclusiveString = "";
+                    }
             foreach (var b in StorageManager.allStorages)
                 foreach (var s in b.GetInventoryReference().allSlots)
                     if (s.HasSprite())
-                        s.itemInstance.RemoveValue(dataKey);
+                        try
+                        {
+                            s.itemInstance.RemoveValue(dataKey);
+                        }
+                        catch
+                        {
+                            s.itemInstance.exclusiveString = "";
+                        }
             return "Sprite data cleared";
         }
 
         [ConsoleCommand(name: "getSpriteData", docs: "Usage: getSpriteData [index] - Returns a list of sprite indecies or returns details on a sprite with a specific index")]
         public static string MyCommand2(string[] args)
         {
-            if (SceneManager.GetActiveScene().name != Raft_Network.GameSceneName)
+            if (!RAPI.IsCurrentSceneGame())
                 return "Can only be used in world";
             if (args.Length == 0)
                 return sprites.Join(x => x == null ? "null" : $"{x.ObjectIndex} ({x.GetType().Name}) in {x.box?.buildableItem?.settings_Inventory.DisplayName}", "\n");
@@ -584,67 +618,20 @@ namespace BenevolentSprites
             stands.Clear();
             tanks.Clear();
             CleanerSprite.fishNetCache.Clear();
-
-            modlistEntry.jsonmodinfo.isModPermanent = false;
-            ModManagerPage.RefreshModState(modlistEntry);
         }
 
-        void ExtraSettingsAPI_Load() => ExtraSettingsAPI_SettingsClose();
-        void ExtraSettingsAPI_SettingsClose()
+        public override bool CanUnload(ref string message)
         {
-            PlaySounds = ExtraSettingsAPI_GetCheckboxState("playSound");
-            keepItem = ExtraSettingsAPI_GetComboboxSelectedIndex("leaveItem");
-            ec_garden = ExtraSettingsAPI_GetCheckboxState("gardenCollect");
-            ec_animal = ExtraSettingsAPI_GetCheckboxState("animalCollect");
-            ec_animal2 = ExtraSettingsAPI_GetCheckboxState("animal2Collect");
-            ec_animal3 = ExtraSettingsAPI_GetCheckboxState("animal3Collect");
-            ec_fire = ExtraSettingsAPI_GetCheckboxState("fireCollect");
-            ec_fire2 = ExtraSettingsAPI_GetCheckboxState("fire2Collect");
-            ec_clean = ExtraSettingsAPI_GetCheckboxState("cleanCollect");
-            lightMode = ExtraSettingsAPI_GetComboboxSelectedIndex("lightMode");
-            spriteRange = Parse(ExtraSettingsAPI_GetInputValue("spriteRange"));
-            gardenRange = Parse(ExtraSettingsAPI_GetInputValue("gardenRange"));
-            animalRange = Parse(ExtraSettingsAPI_GetInputValue("animalRange"));
-            fireRange = Parse(ExtraSettingsAPI_GetInputValue("fireRange"));
-            fire2Range = Parse(ExtraSettingsAPI_GetInputValue("fire2Range"));
-            cleanerRange = Parse(ExtraSettingsAPI_GetInputValue("cleanerRange"));
-            mechanicRange = Parse(ExtraSettingsAPI_GetInputValue("mechanicRange"));
-            repelRange = Parse(ExtraSettingsAPI_GetInputValue("repelRange"));
-            repelRange *= repelRange;
-
-            //Debug.Log($"{spriteRange} {repelRange}");
+            if (RAPI.IsCurrentSceneGame())
+            {
+                message = "Cannot unload in world";
+                return false;
+            }
+            return base.CanUnload(ref message);
         }
 
         public static ConstructorInfo GetConstructor<T>() where T : HelperSprite => typeof(T).GetConstructor(new Type[] { typeof(Storage_Small), typeof(Slot), typeof(uint) });
 
-        public virtual bool ExtraSettingsAPI_GetCheckboxState(string SettingName) => false;
-        public virtual string ExtraSettingsAPI_GetInputValue(string SettingName) => "";
-        public virtual int ExtraSettingsAPI_GetComboboxSelectedIndex(string SettingName) => -1;
-
-
-        static float Parse(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-                return 1;
-            if (value.Contains(",") && !value.Contains("."))
-                value = value.Replace(',', '.');
-            var c = CultureInfo.CurrentCulture;
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfoByIetfLanguageTag("en-NZ");
-            Exception e = null;
-            float r = 0;
-            try
-            {
-                r = float.Parse(value);
-            }
-            catch (Exception e2)
-            {
-                e = e2;
-            }
-            CultureInfo.CurrentCulture = c;
-            if (e != null)
-                throw e;
-            return r;
-        }
 
         public override void ModEvent_OnModLoaded(Mod mod)
         {
@@ -679,7 +666,7 @@ namespace BenevolentSprites
             }
         }
 
-        public static void UsingFakeInventory(Action<PlayerInventory> action)
+        public static void UsingFakeInventory(Action<PlayerInventory> action, int slotCount = 20, List<ItemInstance> items = null)
         {
             var tempObj = new GameObject();
             Patch_InventoryOverrides.ignore = tempObj;
@@ -689,17 +676,29 @@ namespace BenevolentSprites
             tempInv.hotbar = tempObj.AddComponent<Hotbar>();
             tempInv.inventoryPickup = tempObj.AddComponent<InventoryPickup>();
             var tempTxt = new GameObject().AddComponent<Text>();
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < slotCount; i++)
             {
                 var s = new GameObject().AddComponent<Slot>();
                 s.rectTransform = s.gameObject.AddComponent<RectTransform>();
                 s.active = true;
                 s.textComponent = tempTxt;
                 tempInv.allSlots.Add(s);
+                if (items != null && items.Count != 0)
+                {
+                    s.itemInstance = items[items.Count - 1];
+                    items.RemoveAt(items.Count - 1);
+                }
             }
             action(tempInv);
             foreach (var slot in tempInv.allSlots)
-                Destroy(slot);
+            {
+                if (slot.HasValidItemInstance())
+                {
+                    items?.Add(slot.itemInstance);
+                    slot.itemInstance = null;
+                }
+                Destroy(slot.gameObject);
+            }
             Destroy(tempTxt.gameObject);
             Destroy(tempObj);
         }
@@ -827,7 +826,7 @@ namespace BenevolentSprites
 
         public static void SetRecipe(this ItemInstance_Recipe item, CostMultiple[] cost, int amountToCraft = 1)
         {
-            Traverse.Create(item).Field("amountToCraft").SetValue(amountToCraft);
+            item.amountToCraft = amountToCraft;
             item.NewCost = cost;
         }
 
@@ -1355,8 +1354,8 @@ namespace BenevolentSprites
 
         public static void Broadcast(this Message message, NetworkChannel channel = NetworkChannel.Channel_Game) => ComponentManager<Raft_Network>.Value.RPC(message, Target.Other, EP2PSend.k_EP2PSendReliable, channel);
         public static void Send(this Message message, Network_UserId steamID, NetworkChannel channel = NetworkChannel.Channel_Game) => ComponentManager<Raft_Network>.Value.SendP2P(steamID, message, EP2PSend.k_EP2PSendReliable, channel);
-        
 
+        // Storing values on items is now legacy code: sprites no longer store data on items
         public static void SetValue(this ItemInstance item, string valueKey, string value)
         {
             JSON json;
@@ -1365,10 +1364,16 @@ namespace BenevolentSprites
                 json = JSON.Parse(item.exclusiveString);
             } catch
             {
+                if (value == null)
+                    return;
                 json = JSON.EmptyObject;
             }
             if (!json.IsObject)
+            {
+                if (value == null)
+                    return;
                 json = JSON.EmptyObject;
+            }
             if (value != null)
                 json[valueKey] = new JSON(value);
             else
@@ -1414,7 +1419,7 @@ namespace BenevolentSprites
             }
             catch (Exception e)
             {
-                Debug.LogError(e);
+                Debug.LogError(e.GetDetailedString());
                 return false;
             }
         }
@@ -1441,15 +1446,8 @@ namespace BenevolentSprites
         }
 
         public static void RemoveValue(this ItemInstance item, string valueKey) => item.SetValue(valueKey, null);
-        public static void RemoveValues(this ItemInstance item, params string[] valueKeys) => item.SetValues(valueKeys.ToDictionary<string,string>(x => null));
 
-        public static int IndexOf<T>(this T[] t, T value)
-        {
-            for (int i = 0; i < t.Length; i++)
-                if (t[i].Equals(value))
-                    return i;
-            return -1;
-        }
+        public static int IndexOf<T>(this T[] t, T value) => Array.IndexOf(t, value);
 
         public static bool Exists<T1, T2>(this IDictionary<T1, T2> pairs, Func<T1, T2, bool> condition)
         {
@@ -1513,6 +1511,203 @@ namespace BenevolentSprites
         }
 
         public static string instStr(this Object obj) => obj + ": " + obj?.GetInstanceID();
+
+        static MethodInfo _GetInternalMethodName = typeof(StackFrame).GetMethod("GetInternalMethodName", ~BindingFlags.Default);
+        public static string GetDetailedString(this Exception exception)
+        {
+            var s = new StringBuilder();
+            var e = new List<Exception>();
+            while (exception != null)
+            {
+                e.Insert(0, exception);
+                exception = exception.InnerException;
+            }
+            for (var j = 0; j < e.Count; j++)
+            {
+                exception = e[j];
+                if (j != 0)
+                    s.Append("\n ---- End of inner exception ----\n");
+                s.Append(exception.GetType());
+                s.Append(": ");
+                s.Append(exception.Message);
+                var t = new StackTrace(exception, true);
+                foreach (var f in t.GetFrames())
+                {
+                    s.Append("\n at ");
+                    var m = f.GetMethod();
+                    var isDynamic = false;
+                    if (m == null)
+                    {
+                        s.Append("(unknown method");
+                        var name = (string)_GetInternalMethodName.Invoke(f, Array.Empty<object>());
+                        if (name != null)
+                            s.Append(" - ").Append(name);
+                    }
+                    else
+                    {
+                        if (m is MethodInfo m2)
+                            s.Append(m2.ReturnType);
+                        else
+                            s.Append(m.MemberType);
+                        s.Append(" ");
+                        isDynamic = m.DeclaringType == null;
+                        if (isDynamic)
+                            s.Append("(dynamic method) ");
+                        else
+                        {
+                            s.Append(m.DeclaringType);
+                            s.Append(".");
+                        }
+                        s.Append(m.Name);
+                        try
+                        {
+                            var g = m.GetGenericArguments();
+                            if (g != null && g.Length > 0)
+                            {
+                                s.Append("`");
+                                s.Append(g.Length);
+                                s.Append("[");
+                                var i = true;
+                                foreach (var a in g)
+                                {
+                                    if (i)
+                                        i = false;
+                                    else
+                                        s.Append(",");
+                                    s.Append(a);
+                                }
+                                s.Append("]");
+                            }
+                        }
+                        catch { }
+                        s.Append("(");
+                        var p = m.GetParameters();
+                        var l = true;
+                        foreach (var a in p)
+                        {
+                            if (l)
+                                l = false;
+                            else
+                                s.Append(", ");
+                            s.Append(a.ParameterType);
+                            if (a.IsOut)
+                                s.Append("&");
+                            s.Append(" ");
+                            s.Append(a.Name);
+                        }
+                    }
+                    s.Append(") [0x");
+                    s.Append(f.GetILOffset().ToString("X"));
+                    s.Append("] [");
+                    if (m == null || isDynamic)
+                        s.Append("???");
+                    else
+                    {
+                        try
+                        {
+                            var func = m.MethodHandle.GetFunctionPointer().ToInt64().ToString("X");
+                            s.Append("0x");
+                            s.Append(func);
+                        }
+                        catch
+                        {
+                            s.Append("???");
+                        }
+                    }
+                    s.Append("+");
+                    s.Append(f.GetNativeOffset().ToString("X"));
+                    s.Append("] <");
+                    s.Append(f.GetFileName() ?? "unknown file");
+                    s.Append(":");
+                    s.Append(f.GetFileLineNumber());
+                    s.Append(":");
+                    s.Append(f.GetFileColumnNumber());
+                    s.Append(">");
+                }
+            }
+            return s.ToString();
+        }
+
+        public static Y[] RawCopy<X, Y>(this X[] array, SizeReadWrite readWriteSize = 0) where X : unmanaged where Y : unmanaged
+        {
+            if (array == null)
+                return null;
+            unsafe
+            {
+                fixed (X* readStart = array)
+                    return CommonUnsafeCopy<X, Y>(readStart, array.Length, readWriteSize);
+            }
+        }
+
+        public static T[] RawCopy<T>(this string str, SizeReadWrite readWriteSize = 0) where T : unmanaged
+        {
+            if (str == null)
+                return null;
+            unsafe
+            {
+                fixed (char* readStart = str)
+                    return CommonUnsafeCopy<char, T>(readStart, str.Length, readWriteSize);
+            }
+        }
+
+        static unsafe Y[] CommonUnsafeCopy<X, Y>(X* readStart, int readLength, SizeReadWrite readWriteSize) where X : unmanaged where Y : unmanaged
+        {
+            var byteCount = readLength * sizeof(X);
+            int size;
+            if (readWriteSize == SizeReadWrite.Read)
+            {
+                if (byteCount < sizeof(int))
+                    return Array.Empty<Y>();
+                var sizePtr = (int*)readStart;
+                var newByteCount = (*sizePtr++) * sizeof(Y);
+                readStart = (X*)sizePtr;
+                byteCount -= sizeof(int);
+                if (newByteCount < byteCount)
+                    byteCount = newByteCount;
+                size = byteCount / sizeof(Y) + ((byteCount % sizeof(Y)) == 0 ? 0 : 1);
+            }
+            else if (readWriteSize == SizeReadWrite.Write)
+            {
+                var writeByteCount = byteCount + sizeof(int);
+                size = writeByteCount / sizeof(Y) + ((writeByteCount % sizeof(Y)) == 0 ? 0 : 1);
+            }
+            else
+                size = byteCount / sizeof(Y) + ((byteCount % sizeof(Y)) == 0 ? 0 : 1);
+            var result = new Y[size];
+            var longCount = byteCount >> 3;
+            fixed (Y* writeStart = result)
+            {
+                var writePos = (byte*)writeStart;
+                if (readWriteSize == SizeReadWrite.Write)
+                {
+                    var sizePtr = (int*)writePos;
+                    *sizePtr++ = readLength;
+                    writePos = (byte*)sizePtr;
+                }
+                var readPos = (byte*)readStart;
+                var readEnd = readPos + byteCount;
+                if (longCount != 0) // Use ulong* copying where available for much better speed
+                {
+                    var readLongPos = (ulong*)readPos;
+                    var readLongEnd = readLongPos + longCount;
+                    var writeLongPos = (ulong*)writePos;
+                    while (readLongPos != readLongEnd)
+                        *writeLongPos++ = *readLongPos++;
+                    writePos = (byte*)writeLongPos;
+                    readPos = (byte*)readLongPos;
+                }
+                while (readPos != readEnd)
+                    *writePos++ = *readPos++;
+            }
+            return result;
+        }
+    }
+
+    public enum SizeReadWrite : byte
+    {
+        None,
+        Read,
+        Write
     }
 
     public class CachedItemCollection
@@ -1783,6 +1978,8 @@ namespace BenevolentSprites
         }
         public CachedItemCollection GetStorageItems() => GetStorageItems(box);
 
+        float distTraveled;
+        float startDistToTarget;
         internal GameObject gameObject;
         internal Slot store;
         internal Item_Base item;
@@ -1802,7 +1999,7 @@ namespace BenevolentSprites
         public bool IsDead => gameObject == null;
         public Vector3 Target => targetObject == null ? targetPosition : gameObject.transform.parent.InverseTransformPoint(targetObject.TransformPoint(targetPosition));
         public Vector3 TargetGlobal => gameObject.transform.parent.TransformPoint(Target);
-        public float SqrDistanceFromTarget => (Target - gameObject.transform.localPosition).sqrMagnitude;
+        public float SqrDistanceFromTarget => Math.Min(Math.Max(0,startDistToTarget - distTraveled), (Target - gameObject.transform.localPosition).sqrMagnitude);
         public const float interactDistance = 0.2f;
         public const float sqrInteractDistance = interactDistance * interactDistance;
         public HelperSprite(Storage_Small container, Slot slot, Color color, uint objectIndex = 0)
@@ -1836,8 +2033,13 @@ namespace BenevolentSprites
         }
         public void SetTarget(Transform target, Vector3 position)
         {
+            if (target == targetObject && position == targetPosition)
+                return;
             targetObject = target;
             targetPosition = position;
+            distTraveled = 0;
+            startDistToTarget = float.PositiveInfinity;
+            startDistToTarget = (float)Math.Sqrt(SqrDistanceFromTarget) + 0.2f;
         }
         public void SetTargetNetwork(MonoBehaviour_ID target, Vector3 position)
         {
@@ -1850,6 +2052,8 @@ namespace BenevolentSprites
 
         public void Update(float t)
         {
+            if (GameManager.IsLeavingGame)
+                return;
             if (Raft_Network.IsHost && (!box || store?.itemInstance?.baseItem != item))
                 Kill();
             time += t;
@@ -1864,6 +2068,7 @@ namespace BenevolentSprites
                 velocity += dir.normalized * acceleration * t;
             velocity *= (float)Math.Pow(0.3, t);
             velocity.Clamp(0, maxVelocity);
+            distTraveled += (velocity * t).magnitude;
             gameObject.transform.localPosition += velocity * t;
             AI();
         }
@@ -1930,12 +2135,14 @@ namespace BenevolentSprites
             }
         }
 
+        float nextDepositAttempt;
         internal bool tryDepositHeld()
         {
-            if (targetObject == box.transform && !box.IsOpen && SqrDistanceFromTarget <= sqrInteractDistance)
+            if (nextDepositAttempt <= Time.time && targetObject == box.transform && !box.IsOpen && SqrDistanceFromTarget <= sqrInteractDistance)
             {
+                nextDepositAttempt = Time.time + 0.2f;
                 bool added = false;
-                Patch_PlayMoveItemSound.disable = !PlaySounds;
+                Patch_PlayMoveItemSound.disable = true;
                 var storage = GetStorageItems();
                 for (int i = holding.Count - 1; i >= 0; i--)
                 {
@@ -2720,6 +2927,18 @@ namespace BenevolentSprites
             else if (target.Portions != 0)
             {
                 var item = target.pickupFoodItem;
+                var prev = target.finishedPortions;
+                UsingFakeInventory(x =>
+                {
+                    Message_Sprite.DummyLocalPlayer.inventory = x;
+                    Patch_PlayerAnimator.disable = true;
+                    while (x.GetItemCount(item) > 0 && target.PickupFood(Message_Sprite.DummyLocalPlayer)) ;
+                    Patch_PlayerAnimator.disable = false;
+                    Message_Sprite.DummyLocalPlayer.inventory = null;
+                }, holding.Count + 20, holding);
+                if (target.finishedPortions != prev)
+                    new Message_Sprite_ClearTable(target, (int)prev - (int)target.finishedPortions).Broadcast();
+                /*var item = target.pickupFoodItem;
                 var amount = (int)target.Portions;
                 if (item)
                 {
@@ -2727,7 +2946,7 @@ namespace BenevolentSprites
                     holding.Remove(item, amount);
                 }
                 holding.Add(new Cost(target.CurrentRecipe.Result, amount));
-                RemoveTablePortions(target,amount);
+                RemoveTablePortions(target,amount);*/
             }
             targeted[this] = null;
             return true;
@@ -3143,7 +3362,7 @@ namespace BenevolentSprites
     [HarmonyPatch(typeof(Storage_Small), "Close")]
     class Patch_CloseStorage
     {
-        static void Postfix(Storage_Small __instance)
+        static void Postfix(Storage_Small __instance, Network_Player player)
         {
             if (gameLoaded && Raft_Network.IsHost)
             {
@@ -3151,14 +3370,18 @@ namespace BenevolentSprites
                 foreach (var slot in __instance.GetInventoryReference().allSlots)
                     if (slot.HasSprite())
                     {
+                        if (player)
+                            try
+                            {
+                                slot.itemInstance.RemoveValue(dataKey);
+                            }
+                            catch
+                            {
+                                slot.itemInstance.exclusiveString = "";
+                            }
                         var s = slot.GetSprite();
                         if (s == null || s.dying)
-                        {
-                            if (slot.itemInstance.TryGetValue(dataKey, out var data))
-                                CreateSprite(data);
-                            else
-                                CreateSprite(__instance, slot);
-                        }
+                            CreateSprite(__instance, slot);
                     }
             }
         }
@@ -3188,57 +3411,55 @@ namespace BenevolentSprites
         }
     }
 
-    [HarmonyPatch(typeof(RGD_Slot), MethodType.Constructor, typeof(Slot), typeof(int))]
-    class Patch_SaveSlot
+    [HarmonyPatch(typeof(SaveAndLoad),"SaveWorld")]
+    static class Patch_SavingWorld
     {
-        static void Prefix(ref bool __state, Slot slot)
-        {
-            if (slot == null || !slot.HasValidItemInstance() || !Environment.StackTrace.Contains("SaveWorld"))
-                return;
-            var sprite = slot.GetSprite();
-            __state = sprite != null && !sprite.dying;
-            if (__state)
-                slot.itemInstance.SetValue(dataKey, new Message_Sprite_Recreate(sprite, true).Serialize());
-            //Debug.Log("Sprite data: " + slot.itemInstance.exclusiveString.Length);
-        }
-        static void Postfix(bool __state, Slot slot)
-        {
-            if (__state)
-                slot.itemInstance.RemoveValue(dataKey);
-        }
+        public static bool calling = false;
+        static void Prefix() => calling = true;
+        static void Finalizer() => calling = false;
     }
 
-    [HarmonyPatch(typeof(Slot), "RefreshComponents")]
-    class Patch_ChangeSlot
+    [HarmonyPatch]
+    static class Patch_WorldSaveLoad
     {
-        public class store<T> { public T value; public static implicit operator T(store<T> v) => v.value; public static implicit operator store<T>(T v) => new store<T>() { value = v }; }
-        public static Dictionary<Slot, store<ItemInstance>> prevs = new Dictionary<Slot, store<ItemInstance>>();
-        static void Prefix(Slot __instance)
+        const SO_WorldEvent.WorldEventType saveType = (SO_WorldEvent.WorldEventType)0xBAD; // 2989
+        const string saveKey = "Aidanamite.BenevolentSprites.SaveData";
+
+        [HarmonyPatch(typeof(SaveAndLoad), "CreateRGDGame")]
+        static void Postfix(RGD_Game __result)
         {
-            if (prevs.TryGetValue(__instance, out var v))
-            {
-                if (v.value != __instance.itemInstance)
-                {
-                    if (v.value?.baseItem?.UniqueName != null)
-                        Clear(v.value);
-                    if (__instance.itemInstance?.baseItem?.UniqueName != null)
-                        Clear(__instance.itemInstance);
-                    v.value = __instance.itemInstance;
-                }
-            }
-            else
-            {
-                if (__instance.itemInstance?.baseItem?.UniqueName != null)
-                    Clear(__instance.itemInstance);
-                prevs[__instance] = __instance.itemInstance;
-            }
+            if (!Patch_SavingWorld.calling)
+                return;
+            __result.worldEvents.Add(new RGD_WorldEvent() { eventType = saveType, spawnedEntitiesObjectIndexes = SaveData });
         }
-        static void Clear(ItemInstance item)
+
+        [HarmonyPatch(typeof(Raft_Network), "HostGame")]
+        static void Prefix()
         {
-            if (item.UniqueName.IsSprite() && gameLoaded)
-            {
-                item.RemoveValue(dataKey);
-            }
+            if (!GameManager.IsInNewGame && SaveAndLoad.WorldToLoad?.worldEvents != null)
+                foreach (var we in SaveAndLoad.WorldToLoad.worldEvents)
+                    if (we.eventType == saveType && we.spawnedEntitiesObjectIndexes != null)
+                        SaveData = we.spawnedEntitiesObjectIndexes;
+        }
+
+        [HarmonyPatch(typeof(RGD_WorldEvent), "GetObjectData")]
+        [HarmonyPostfix]
+        static void GetObjectData(RGD_WorldEvent __instance, SerializationInfo info, StreamingContext sc)
+        {
+            if (__instance.eventType == saveType)
+                info.AddValue(saveKey, __instance.spawnedEntitiesObjectIndexes);
+        }
+
+        [HarmonyPatch(typeof(RGD_WorldEvent), MethodType.Constructor, typeof(SerializationInfo), typeof(StreamingContext))]
+        [HarmonyPostfix]
+        static void ctor(RGD_WorldEvent __instance, SerializationInfo info, StreamingContext sc)
+        {
+            foreach (var entry in info)
+                if (entry.Name == saveKey)
+                {
+                    __instance.spawnedEntitiesObjectIndexes = (uint[])entry.Value;
+                    break;
+                }
         }
     }
 
@@ -3608,34 +3829,15 @@ namespace BenevolentSprites
     public abstract class Message_Sprite
     {
         public static Network_Player DummyPlayer = CreateFakePlayer();
+        public static Network_Player DummyLocalPlayer = CreateFakePlayer(true);
         public abstract void Use(Network_UserId from);
 
         public void Send(Network_UserId userid) => self.SendNetworkMessageToPlayer(this, userid);
         public void Broadcast() => self.SendNetworkMessage(this);
-
-        public string Serialize()
-        {
-            byte[] bytes;
-            using (var buffer = new FastBufferWriter(256, Unity.Collections.Allocator.Temp, 1024*1024))
-            {
-                ModSerialization.SerializeObject(this, buffer, true);
-                bytes = buffer.ToArray();
-            }
-            if (bytes.Length % 2 != 0)
-                Array.Resize(ref bytes, bytes.Length + 1);
-            return Encoding.Unicode.GetString(bytes);
-        }
-
-        public static Message_Sprite Deserialize(string data)
-        {
-
-            using (var buffer = new FastBufferReader(Encoding.Unicode.GetBytes(data), Unity.Collections.Allocator.Temp))
-                return (Message_Sprite)ModSerialization.DeserializeObject(typeof(Message_Sprite), buffer);
-        }
     }
 
     [Serializable]
-    class Message_Sprite_Create : Message_Sprite
+    public class Message_Sprite_Create : Message_Sprite
     {
         public Storage_Small Box
         {
@@ -3678,6 +3880,8 @@ namespace BenevolentSprites
         uint boxIndex;
         [SerializeField]
         int slotIndex;
+        public uint BoxIndex => boxIndex;
+        public int SlotIndex => slotIndex;
         public Message_Sprite_Create(HelperSprite sprite)
         {
             spriteIndex = sprite.ObjectIndex;
@@ -3688,10 +3892,10 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_SetTarget : Message_Sprite
+    public class Message_Sprite_SetTarget : Message_Sprite
     {
         public Vector3 Offset => targetOffset;
-        public MonoBehaviour_ID Target => Sprite.FindTarget(targetIndex);
+        public MonoBehaviour_ID Target => Sprite?.FindTarget(targetIndex);
         public HelperSprite Sprite
         {
             get
@@ -3716,11 +3920,11 @@ namespace BenevolentSprites
             targetIndex = Target.ObjectIndex;
             targetOffset = TargetOffset;
         }
-        public override void Use(Network_UserId from) => Sprite.SetTargetNetwork(Target, Offset);
+        public override void Use(Network_UserId from) => Sprite?.SetTargetNetwork(Target, Offset);
     }
 
     [Serializable]
-    class Message_Sprite_Kill : Message_Sprite
+    public class Message_Sprite_Kill : Message_Sprite
     {
         public HelperSprite Sprite
         {
@@ -3739,11 +3943,11 @@ namespace BenevolentSprites
         {
             spriteIndex = sprite.ObjectIndex;
         }
-        public override void Use(Network_UserId from) => Sprite.Kill();
+        public override void Use(Network_UserId from) => Sprite?.Kill();
     }
 
     [Serializable]
-    class Message_Sprite_Recreate : Message_Sprite_Create
+    public class Message_Sprite_Recreate : Message_Sprite_Create
     {
         public Vector3 Offset => targetOffset;
         public Vector3 Position => position;
@@ -3790,7 +3994,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_PlantSeed : Message_Sprite
+    public class Message_Sprite_PlantSeed : Message_Sprite
     {
         public Cropplot Plot
         {
@@ -3829,7 +4033,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_ClearCooker : Message_Sprite
+    public class Message_Sprite_ClearCooker : Message_Sprite
     {
         public Block_CookingStand Stand
         {
@@ -3862,7 +4066,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_InsertCooker : Message_Sprite
+    public class Message_Sprite_InsertCooker : Message_Sprite
     {
         public CookingSlotTargets Slots => new CookingSlotTargets() { slotInds = slotInds, ObjectIndex = objInd };
         public Item_Base Item => ItemManager.GetItemByIndex(itemIndex);
@@ -3887,7 +4091,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_AddFuel : Message_Sprite
+    public class Message_Sprite_AddFuel : Message_Sprite
     {
         public Fuel Fuel
         {
@@ -3926,7 +4130,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_InsertTable : Message_Sprite
+    public class Message_Sprite_InsertTable : Message_Sprite
     {
         public CookingTable Table => NetworkIDManager.GetNetworkIDFromObjectIndex<CookingTable>(tableIndex);
         public SO_CookingTable_Recipe Recipe => GetRecipeFromIndex(recipeIndex);
@@ -3943,7 +4147,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_ClearTable : Message_Sprite
+    public class Message_Sprite_ClearTable : Message_Sprite
     {
         public CookingTable Table => NetworkIDManager.GetNetworkIDFromObjectIndex<CookingTable>(tableIndex);
         public int Amount => amount;
@@ -3960,7 +4164,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_ClearAll : Message_Sprite
+    public class Message_Sprite_ClearAll : Message_Sprite
     {
         public ItemCollector Collector
         {
@@ -3980,7 +4184,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_ClearFish : Message_Sprite
+    public class Message_Sprite_ClearFish : Message_Sprite
     {
         public Block netBlock
         {
@@ -4011,7 +4215,7 @@ namespace BenevolentSprites
     }
 
     [Serializable]
-    class Message_Sprite_RequestMissing : Message_Sprite
+    public class Message_Sprite_RequestMissing : Message_Sprite
     {
         public uint[] MissingIndecies;
         public Message_Sprite_RequestMissing(uint[] missing) => MissingIndecies = missing;
@@ -4023,153 +4227,6 @@ namespace BenevolentSprites
                     new Message_Sprite_Recreate(s, false).Send(from);
         }
     }
-
-    /*[AttributeUsage(AttributeTargets.Method)]
-    public class AccessorAttribute : Attribute
-    {
-        public readonly Type targetType;
-        public readonly string targetName;
-        public readonly AccessorType targetMember;
-        public readonly Type[] targetParameters;
-        public AccessorAttribute(AccessorType member, Type type, string name, Type[] parameters = null)
-        {
-            targetMember = member;
-            targetType = type;
-            targetName = name;
-            targetParameters = parameters;
-        }
-
-        public static void ApplyAll()
-        {
-            var h = new Harmony("com.aidanamite.BenevolentSprites.Accessors");
-            var p = new HarmonyMethod(typeof(AccessorAttribute).GetMethod(nameof(Transpiler), ~BindingFlags.Default));
-            foreach (var t in typeof(BenevolentSprites).Assembly.GetTypes())
-                foreach (var m in t.GetMethods(~BindingFlags.Default))
-                {
-                    var a = m.GetCustomAttribute<AccessorAttribute>();
-                    if (a != null && a.targetType != null && a.targetName != null)
-                    {
-                        target[m] = a.targetMember == AccessorType.Field ? (MemberInfo)a.targetType.GetField(a.targetName, ~BindingFlags.Default) : a.targetParameters == null ? a.targetType.GetMethod(a.targetName, ~BindingFlags.Default) : a.targetType.GetMethods(~BindingFlags.Default).FirstOrDefault(x => x.Name== a.targetName && x.GetParameters().SequenceEquals(a.targetParameters,(y,z) => y.ParameterType == z));
-                        if (target[m] == null)
-                            Debug.LogError($"Failed to find accessor target for {m.DeclaringType.FullName}::{m}");
-                        else
-                            try
-                            {
-                                h.Patch(m, transpiler: p);
-                            }
-                            catch (Exception e)
-                            {
-                                Debug.LogError($"Failed to apply accessor for {m.DeclaringType.FullName}::{m}\nReason: {(e is TargetInvocationException ? e.InnerException : e)}");
-                            }
-                    }
-                }
-        }
-
-        static Dictionary<MethodBase, MemberInfo> target = new Dictionary<MethodBase, MemberInfo>();
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase method, ILGenerator iL)
-        {
-            var k = method.GetParameters().Length;
-            var code = new List<CodeInstruction>();
-            var i = method.IsStatic ? 0 : 1;
-            var l = 0;
-            var targetF = target[method] as FieldInfo;
-            var targetM = target[method] as MethodInfo;
-            if (!(targetF?.IsStatic ?? targetM.IsStatic) && k == 0)
-            {
-                Debug.LogError($"Failed to apply accessor for {method.DeclaringType}::{method}\nReason: Accessor for non-static field/method must have at least 1 parameter");
-                return instructions;
-            }
-            var j = targetM?.GetParameters() ?? new ParameterInfo[Math.Min(targetF.IsStatic ? 1 : 2,k)];
-            if (targetM != null && !targetM.IsStatic)
-                j = new ParameterInfo[] { null }.Concat(j).ToArray();
-            foreach (var p in j)
-            {
-                if (l >= k)
-                {
-                    var pt = p?.ParameterType ?? targetM.DeclaringType;
-                    object pv = null;
-                    if (p != null && p.HasDefaultValue)
-                    {
-                        pv = p.DefaultValue;
-                        if (pt.IsEnum)
-                            pv = pv.GetType().GetField("value__", ~BindingFlags.Default).GetValue(pv);
-                    }
-                    if (pt.IsEnum)
-                        pt = Enum.GetUnderlyingType(pt);
-                    if (pt == typeof(byte) || pt == typeof(sbyte) || pt == typeof(short) || pt == typeof(ushort) || pt == typeof(int) || pt == typeof(uint))
-                        code.Add(new CodeInstruction(OpCodes.Ldc_I4, pv));
-                    else if (pt == typeof(long) || pt == typeof(ulong))
-                        code.Add(new CodeInstruction(OpCodes.Ldc_I8, pv));
-                    else if (pt == typeof(float))
-                        code.Add(new CodeInstruction(OpCodes.Ldc_R4, pv));
-                    else if (pt == typeof(double))
-                        code.Add(new CodeInstruction(OpCodes.Ldc_R8, pv));
-                    else if (pv == null)
-                        code.Add(new CodeInstruction(OpCodes.Ldnull));
-                    else
-                    {
-                        var c = pt.GetConstructor(new Type[0]);
-                        if (c != null)
-                            code.Add(new CodeInstruction(OpCodes.Newobj, c));
-                        else
-                            code.AddRange(new[] {
-                                    new CodeInstruction(OpCodes.Ldtoken, pt),
-                                    new CodeInstruction(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))),
-                                    new CodeInstruction(OpCodes.Call, typeof(FormatterServices).GetMethod(nameof(FormatterServices.GetUninitializedObject)))
-                                });
-                    }
-                    continue;
-                }
-                if (i <= 3)
-                {
-                    code.Add(new CodeInstruction(i == 0 ? OpCodes.Ldarg_0 : i == 1 ? OpCodes.Ldarg_1 : i == 2 ? OpCodes.Ldarg_2 : OpCodes.Ldarg_3));
-                    i++;
-                }
-                else
-                    code.Add(new CodeInstruction(OpCodes.Ldarg_S, i++));
-                l++;
-            }
-            var ret = (method as MethodInfo)?.ReturnType;
-            var hasRet = ret != typeof(void) && ret != null;
-            if (targetF != null)
-            {
-                if (l > (targetF.IsStatic ? 0 : 1))
-                {
-                    LocalBuilder loc = null;
-                    if (hasRet)
-                    {
-                        loc = iL.DeclareLocal(targetF.FieldType);
-                        code.AddRange(new[]
-                        {
-                            new CodeInstruction(OpCodes.Stloc_S, loc),
-                            new CodeInstruction(OpCodes.Ldloc_S, loc)
-                        });
-                    }
-                    code.Add(new CodeInstruction(targetF.IsStatic ? OpCodes.Stsfld : OpCodes.Stfld, targetF));
-                    if (hasRet)
-                        code.Add(new CodeInstruction(OpCodes.Ldloc_S, loc));
-                }
-                else if (hasRet)
-                    code.Add(new CodeInstruction(targetF.IsStatic ? OpCodes.Ldsfld : OpCodes.Ldfld, targetF));
-            }
-            else if (targetM != null)
-                code.Add(new CodeInstruction(targetM.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, targetM));
-            if (!hasRet)
-            {
-                if (targetM != null && targetM.ReturnType != typeof(void) && targetM.ReturnType != null)
-                    code.Add(new CodeInstruction(OpCodes.Pop));
-                code.Add(new CodeInstruction(OpCodes.Nop));
-            }
-            code.Add(new CodeInstruction(OpCodes.Ret));
-            return code;
-        }
-    }
-    public enum AccessorType
-    {
-        Field,
-        Method
-    }*/
-
 
     [HarmonyPatch(typeof(BlockCreator), "RemoveBlockCoroutine", methodType: MethodType.Enumerator )]
     class Patch_DestroyBlocks
@@ -4186,7 +4243,23 @@ namespace BenevolentSprites
         }
         static void OnBlocksRemoved(List<Block> blocks)
         {
-            // do stuff
+            foreach (var block in blocks)
+            {
+                if (!block) continue;
+                if (block is Block_Foundation_ItemNet)
+                    itemnets.Remove((Block_Foundation_ItemNet)block);
+                if (block.GetComponent<BeeHive>())
+                    beehives.Remove(block.GetComponent<BeeHive>());
+                if (block.GetComponent<CookingTable_Recipe_UI>())
+                    recipes.Remove(block.GetComponent<CookingTable_Recipe_UI>());
+                if (block.GetComponent<CookingTable>())
+                    tables.Remove(block.GetComponent<CookingTable>());
+                if (block.GetComponent<Block_CookingStand>())
+                    stands.Remove(block.GetComponent<Block_CookingStand>());
+                tanks.RemoveAll((x) => !x.Receiver || !x.Tank || x.Receiver.gameObject == block.gameObject || x.Tank.transform.IsChildOf(block.transform));
+                if (dredger_basket != null && block.networkedBehaviour)
+                    dredgers.Remove(block.networkedBehaviour);
+            }
         }
     }
 }
